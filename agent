@@ -1,0 +1,8 @@
+def make_report(journal) -> str:
+    stats = journal.statistics()
+    lines = ["Сводка по журналу обращений:"]
+    for category, count in sorted(stats["categories"].items()):
+        lines.append(f"• {category}: {count}")
+    lines.append(f"Передано человеку: {stats['handed_off']}")
+    lines.append(f"Всего событий: {stats['total']}")
+    return "\n".join(lines)
