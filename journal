@@ -1,0 +1,37 @@
+import json
+import os
+from collections import Counter
+from datetime import datetime, timezone
+
+class EventJournal:
+    # Базовый журнал. Хэш-цепочку SHA-256 нужно добавить самостоятельно по заданию F6.
+    def __init__(self, path):
+        self.path = path
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        if not os.path.exists(path):
+            open(path, "a", encoding="utf-8").close()
+
+    def add(self, category, action, details=""):
+        record = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "category": category,
+            "action": action,
+            "details": details[:100]
+        }
+        with open(self.path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+    def statistics(self):
+        categories = Counter()
+        total = handed_off = 0
+        with open(self.path, encoding="utf-8") as f:
+            for line in f:
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                total += 1
+                categories[record.get("category", "неизвестно")] += 1
+                if record.get("action") == "передал_человеку":
+                    handed_off += 1
+        return {"categories": dict(categories), "total": total, "handed_off": handed_off}
