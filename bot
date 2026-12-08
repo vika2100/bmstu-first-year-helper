@@ -1,0 +1,118 @@
+import os
+import logging
+import asyncio
+from dotenv import load_dotenv
+from telegram import Update
+from telegram.ext import Application, CommandHandler, MessageHandler, ContextTypes, filters
+
+from ai_agent import AIAgent
+from journal import EventJournal
+from agent import make_report
+
+load_dotenv()
+logging.basicConfig(level=logging.INFO)
+
+BOT_TOKEN = os.getenv("BOT_TOKEN")
+ADMIN_CHAT_ID = os.getenv("ADMIN_CHAT_ID")
+
+journal = EventJournal("data/events.jsonl")
+ai_agent = AIAgent()
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(
+        "Привет! Я ИИ-помощник первокурсника 🎓\n\n"
+        "Я могу помочь с вопросами о расписании, корпусах и университетских службах. "
+        "Напиши вопрос обычным сообщением.\n\n"
+        "Команды: /help — помощь, /report — статистика."
+    )
+    journal.add("служебное", "ответил", "start")
+
+async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(
+        "Примеры вопросов:\n"
+        "• Где посмотреть расписание?\n"
+        "• Как найти нужный корпус?\n"
+        "• К кому обратиться, если не работает пропуск?\n\n"
+        "Я использую ИИ для понимания вопроса, но отвечаю только на основе "
+        "добавленной в проект базы знаний. Если данных не хватает, передаю вопрос человеку."
+    )
+    journal.add("служебное", "ответил", "help")
+
+async def report(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not ADMIN_CHAT_ID or str(update.effective_chat.id) != str(ADMIN_CHAT_ID):
+        await update.message.reply_text("Эта команда доступна только администратору.")
+        return
+    await update.message.reply_text(make_report(journal))
+    journal.add("служебное", "показал_отчёт", "report")
+
+async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    message = (update.message.text or "").strip()
+    if not message:
+        await update.message.reply_text("Напиши вопрос текстом, пожалуйста.")
+        journal.add("непонятно/вне темы", "запасной_ответ", "empty")
+        return
+
+    # Короткая история нужна, чтобы ИИ понимал уточняющие вопросы.
+    history = context.user_data.setdefault("history", [])
+    try:
+        result = await asyncio.to_thread(ai_agent.answer, message, history)
+    except Exception:
+        logging.exception("Ошибка обращения к ИИ")
+        result = {
+            "category": "системное",
+            "action": "запасной_ответ",
+            "reply": "Сейчас ИИ-сервис временно недоступен. Попробуй позже или обратись в деканат."
+        }
+
+    category = result.get("category", "непонятно/вне темы")
+    action = result.get("action", "запасной_ответ")
+    reply = result.get("reply", "Не удалось подготовить ответ. Обратись к сотруднику.")
+    journal.add(category, action, "обращение")
+
+    history.append({"role": "user", "content": message[:1000]})
+    history.append({"role": "assistant", "content": reply[:1500]})
+    del history[:-10]
+
+    await update.message.reply_text(reply)
+
+    if action == "передал_человеку" and ADMIN_CHAT_ID:
+        try:
+            await context.bot.send_message(
+                chat_id=int(ADMIN_CHAT_ID),
+                text=(
+                    "Новое обращение для сотрудника.\n"
+                    f"Категория: {category}\n"
+                    f"Текст: {message[:1200]}\n"
+                    "Пожалуйста, свяжитесь с пользователем через предусмотренный университетом канал."
+                )
+            )
+        except Exception:
+            logging.exception("Не удалось уведомить администратора")
+            journal.add("системное", "ошибка_уведомления", "admin_unavailable")
+
+async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
+    logging.exception("Ошибка обработки обновления", exc_info=context.error)
+    journal.add("системное", "ошибка", "handler_error")
+    if isinstance(update, Update) and update.effective_message:
+        await update.effective_message.reply_text(
+            "Возникла техническая проблема. Попробуй ещё раз позже или обратись в деканат."
+        )
+
+def main():
+    if not BOT_TOKEN:
+        raise RuntimeError("Не задан BOT_TOKEN. Заполни файл .env по примеру .env.example.")
+    if not os.getenv("GROQ_API_KEY"):
+        raise RuntimeError(
+            "Не задан GROQ_API_KEY. Добавь ключ Groq в файл .env."
+        )
+    app = Application.builder().token(BOT_TOKEN).build()
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("help", help_command))
+    app.add_handler(CommandHandler("report", report))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
+    app.add_error_handler(error_handler)
+    print("ИИ-бот запущен. Остановить: Ctrl+C")
+    app.run_polling()
+
+if __name__ == "__main__":
+    main()
